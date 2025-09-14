@@ -1,0 +1,592 @@
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <GL/glut.h>
+#include <cmath>
+#include <vector>
+#include <string>
+#include <cstdlib>
+#include <ctime>
+
+using namespace std;
+
+int winW = 800, winH = 600;
+int currentSeason = 0; // 0=Spring, 1=Summer, 2=Autumn, 3=Winter
+
+// New variables for the requested features
+float timeOfDay = 0.0f; // 0.0 to 1.0 (0=dawn, 0.5=dusk, 1.0=next dawn)
+float timeSpeed = 0.001f;
+bool isRaining = false;
+bool isSnowing = false;
+bool showLabels = true;
+
+// Structure for particles (rain and snow)
+struct Particle {
+    float x, y;
+    float speed;
+    float size;
+};
+
+vector<Particle> raindrops;
+vector<Particle> snowflakes;
+
+// Structure for clouds
+struct Cloud {
+    float x, y;
+    float size;
+    float speed;
+};
+
+vector<Cloud> clouds;
+
+// Human positions
+float human1X = -100.0f;
+float human2X = 100.0f;
+float humanY = -180.0f;
+float humanDirection1 = 1.0f;
+float humanDirection2 = -1.0f;
+
+void initClouds() {
+    clouds.clear();
+    for (int i = 0; i < 5; ++i) {
+        Cloud c;
+        c.x = rand() % 800 - 400;
+        c.y = rand() % 100 + 150;
+        c.size = 30 + rand() % 40;
+        c.speed = 0.1f + (rand() % 20) / 100.0f;
+        clouds.push_back(c);
+    }
+}
+
+void initParticles() {
+    raindrops.clear();
+    for (int i = 0; i < 200; ++i) {
+        Particle p;
+        p.x = rand() % 800 - 400;
+        p.y = rand() % 600 - 300;
+        p.speed = 2.0f + (rand() % 10);
+        p.size = 1.0f + (rand() % 3);
+        raindrops.push_back(p);
+    }
+
+    snowflakes.clear();
+    for (int i = 0; i < 100; ++i) {
+        Particle p;
+        p.x = rand() % 800 - 400;
+        p.y = rand() % 600 - 300;
+        p.speed = 0.5f + (rand() % 5) / 10.0f;
+        p.size = 1.0f + (rand() % 3);
+        snowflakes.push_back(p);
+    }
+}
+
+void drawRect(float x, float y, float w, float h) {
+    glBegin(GL_QUADS);
+    glVertex2f(x, y);
+    glVertex2f(x + w, y);
+    glVertex2f(x + w, y + h);
+    glVertex2f(x, y + h);
+    glEnd();
+}
+
+void drawTriangle(float x1, float y1, float x2, float y2, float x3, float y3) {
+    glBegin(GL_TRIANGLES);
+    glVertex2f(x1, y1);
+    glVertex2f(x2, y2);
+    glVertex2f(x3, y3);
+    glEnd();
+}
+
+void drawCircle(float cx, float cy, float r, int segments = 30) {
+    glBegin(GL_TRIANGLE_FAN);
+    glVertex2f(cx, cy);
+    for (int i = 0; i <= segments; ++i) {
+        float angle = 2.0f * M_PI * i / segments;
+        glVertex2f(cx + cosf(angle) * r, cy + sinf(angle) * r);
+    }
+    glEnd();
+}
+
+void drawSun() {
+    float sunPos = timeOfDay * 2.0f * M_PI;
+    float sunX = cosf(sunPos) * 350;
+    float sunY = sinf(sunPos) * 200 + 150;
+
+    // Sun intensity based on time of day
+    float intensity = 1.0f - abs(timeOfDay - 0.5f) * 1.5f;
+    if (intensity < 0) intensity = 0;
+
+    // Reddish sun color
+    glColor3f(1.0f, 0.6f * intensity, 0.2f * intensity);
+    drawCircle(sunX, sunY, 35);
+
+    // Sun glow
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(1.0f, 0.5f, 0.0f, 0.3f * intensity);
+    drawCircle(sunX, sunY, 50);
+    glDisable(GL_BLEND);
+}
+
+void drawMoon() {
+    float moonPos = timeOfDay * 2.0f * M_PI + M_PI;
+    float moonX = cosf(moonPos) * 350;
+    float moonY = sinf(moonPos) * 200 + 150;
+
+    // Moon visibility based on time of day - fixed calculation
+    float visibility = 1.0f - abs(timeOfDay - 0.5f) * 1.5f;
+    if (visibility < 0.2f) visibility = 0.2f; // Always visible but dim during day
+
+    // Grey moon color
+    glColor3f(0.8f * visibility, 0.8f * visibility, 0.8f * visibility);
+    drawCircle(moonX, moonY, 25);
+
+    // Moon craters - only visible at night
+    if (visibility > 0.5f) {
+        glColor3f(0.6f * visibility, 0.6f * visibility, 0.6f * visibility);
+        drawCircle(moonX - 5, moonY + 5, 4);
+        drawCircle(moonX + 8, moonY - 3, 6);
+        drawCircle(moonX + 3, moonY + 8, 3);
+    }
+
+    // Moon glow at night
+    if (visibility > 0.7f) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.9f, 0.9f, 0.9f, 0.2f * (visibility - 0.7f) * 3.0f);
+        drawCircle(moonX, moonY, 35);
+        glDisable(GL_BLEND);
+    }
+}
+
+void drawStars() {
+    // Stars only visible at night
+    float nightIntensity = abs(timeOfDay - 0.5f) * 2.0f;
+    if (nightIntensity > 1.0f) nightIntensity = 2.0f - nightIntensity;
+
+    if (nightIntensity > 0.7f) {
+        glColor3f(1.0f, 1.0f, 1.0f);
+        srand(0); // Consistent star pattern
+        for (int i = 0; i < 100; ++i) {
+            float x = rand() % 800 - 400;
+            float y = rand() % 300 + 50;
+            float size = 0.5f + (rand() % 5) / 10.0f;
+            float brightness = 0.5f + (rand() % 5) / 10.0f;
+            glColor3f(brightness, brightness, brightness);
+            drawCircle(x, y, size);
+        }
+    }
+}
+
+void drawTree(float x, float y) {
+    // Trunk
+    glColor3f(0.55f, 0.27f, 0.07f);
+    drawRect(x, y, 20, 60);
+
+    // Leaves (varies by season)
+    if (currentSeason == 3 && !isSnowing) return; // No leaves in winter unless snowing
+
+    if (currentSeason == 0) glColor3f(0.3f, 0.8f, 0.3f); // Spring - fresh green
+    else if (currentSeason == 1) glColor3f(0.0f, 0.6f, 0.2f); // Summer
+    else if (currentSeason == 2) glColor3f(0.8f, 0.4f, 0.1f); // Autumn
+    else glColor3f(0.8f, 0.9f, 1.0f); // Winter (snow on trees)
+
+    drawCircle(x + 10, y + 70, 30);
+    drawCircle(x - 10, y + 60, 25);
+    drawCircle(x + 30, y + 60, 25);
+}
+
+void drawBench(float x, float y) {
+    glColor3f(0.6f, 0.3f, 0.1f);
+    drawRect(x, y, 80, 10);
+    drawRect(x, y + 10, 80, 10);
+    drawRect(x + 5, y - 20, 5, 20);
+    drawRect(x + 70, y - 20, 5, 20);
+}
+
+void drawPond() {
+    // Draw pond with more aesthetic shape
+    float pondColor[3];
+    if (timeOfDay < 0.25f || timeOfDay > 0.75f) {
+        // Night time
+        pondColor[0] = 0.1f; pondColor[1] = 0.1f; pondColor[2] = 0.4f;
+    } else if (timeOfDay < 0.5f) {
+        // Day time
+        pondColor[0] = 0.2f; pondColor[1] = 0.3f; pondColor[2] = 0.8f;
+    } else {
+        // Evening
+        pondColor[0] = 0.4f; pondColor[1] = 0.3f; pondColor[2] = 0.6f;
+    }
+
+    // Main pond body
+    glColor3f(pondColor[0], pondColor[1], pondColor[2]);
+    drawCircle(0, -250, 80);
+
+    // Add some reflection
+    float reflectIntensity = 0.3f * (1.0f - abs(timeOfDay - 0.5f) * 1.5f);
+    if (reflectIntensity > 0) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(1.0f, 1.0f, 1.0f, reflectIntensity);
+
+        // Reflection highlights
+        drawCircle(-20, -230, 15);
+        drawCircle(20, -240, 10);
+        drawCircle(0, -260, 20);
+
+        glDisable(GL_BLEND);
+    }
+
+    // Pond shore
+    if (isSnowing) {
+        glColor3f(0.95f, 0.95f, 1.0f);
+    } else if (currentSeason == 0) {
+        glColor3f(0.4f, 0.9f, 0.4f); // Spring
+    } else if (currentSeason == 1) {
+        glColor3f(0.2f, 0.8f, 0.2f); // Summer
+    } else if (currentSeason == 2) {
+        glColor3f(0.9f, 0.6f, 0.3f); // Autumn
+    } else {
+        glColor3f(0.9f, 0.9f, 0.9f); // Winter
+    }
+    drawCircle(0, -250, 85);
+}
+
+void drawLamppost(float x, float y) {
+    // Post
+    glColor3f(0.3f, 0.3f, 0.3f);
+    drawRect(x, y, 10, 80);
+
+    // Light
+    float lightIntensity = 0.0f;
+    if (timeOfDay < 0.25f || timeOfDay > 0.75f) {
+        lightIntensity = 1.0f; // Night
+    } else if (timeOfDay < 0.3f || timeOfDay > 0.7f) {
+        lightIntensity = 0.5f; // Dawn/Dusk
+    }
+
+    if (lightIntensity > 0) {
+        glColor3f(1.0f, 1.0f, 0.8f * lightIntensity);
+        drawRect(x - 5, y + 80, 20, 15);
+
+        // Light glow
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(1.0f, 1.0f, 0.5f, 0.3f * lightIntensity);
+        drawCircle(x, y + 70, 30);
+        glDisable(GL_BLEND);
+    }
+}
+
+void drawCloud(Cloud &c, bool isDark) {
+    if (isDark) {
+        glColor3f(0.3f, 0.3f, 0.4f);
+    } else {
+        glColor3f(0.9f, 0.9f, 1.0f);
+    }
+
+    drawCircle(c.x, c.y, c.size);
+    drawCircle(c.x + c.size * 0.7f, c.y, c.size * 0.8f);
+    drawCircle(c.x - c.size * 0.7f, c.y, c.size * 0.8f);
+    drawCircle(c.x, c.y + c.size * 0.5f, c.size * 0.7f);
+}
+
+void drawRain() {
+    glColor3f(0.5f, 0.5f, 1.0f);
+    glBegin(GL_LINES);
+    for (size_t i = 0; i < raindrops.size(); ++i) {
+        glVertex2f(raindrops[i].x, raindrops[i].y);
+        glVertex2f(raindrops[i].x - 2.0f, raindrops[i].y - 5.0f);
+    }
+    glEnd();
+}
+
+void drawSnow() {
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glBegin(GL_POINTS);
+    for (size_t i = 0; i < snowflakes.size(); ++i) {
+        glVertex2f(snowflakes[i].x, snowflakes[i].y);
+    }
+    glEnd();
+}
+
+void drawHuman(float x, float y, float direction) {
+    // Head
+    glColor3f(1.0f, 0.8f, 0.6f);
+    drawCircle(x, y + 15, 8);
+
+    // Body
+    if (isRaining) {
+        glColor3f(0.2f, 0.2f, 0.8f); // Blue raincoat
+    } else {
+        glColor3f(0.8f, 0.2f, 0.2f); // Red shirt
+    }
+    drawRect(x - 5, y - 5, 10, 15);
+
+    // Legs
+    glColor3f(0.2f, 0.2f, 0.2f);
+    drawRect(x - 6, y - 25, 4, 20);
+    drawRect(x + 2, y - 25, 4, 20);
+
+    // Arms
+    float armAngle = sinf(glutGet(GLUT_ELAPSED_TIME) * 0.01f) * 0.3f;
+    glColor3f(1.0f, 0.8f, 0.6f);
+
+    // Right arm
+    glPushMatrix();
+    glTranslatef(x + 7, y + 5, 0);
+    glRotatef(armAngle * 30 * direction, 0, 0, 1);
+    drawRect(0, -3, 12 * direction, 4);
+    glPopMatrix();
+
+    // Left arm
+    glPushMatrix();
+    glTranslatef(x - 7, y + 5, 0);
+    glRotatef(-armAngle * 30 * direction, 0, 0, 1);
+    drawRect(-12 * direction, -3, 12 * direction, 4);
+    glPopMatrix();
+
+    // Umbrella if raining
+    if (isRaining) {
+        glColor3f(0.8f, 0.1f, 0.1f);
+        drawCircle(x, y + 30, 15);
+        glColor3f(0.6f, 0.6f, 0.6f);
+        drawRect(x - 1, y + 10, 2, 20);
+    }
+}
+
+void drawGround() {
+    if (isSnowing) {
+        glColor3f(0.95f, 0.95f, 1.0f);
+    } else if (currentSeason == 0) {
+        glColor3f(0.3f, 0.9f, 0.3f); // Spring
+    } else if (currentSeason == 1) {
+        glColor3f(0.1f, 0.7f, 0.1f); // Summer
+    } else if (currentSeason == 2) {
+        glColor3f(0.8f, 0.5f, 0.2f); // Autumn
+    } else {
+        glColor3f(0.9f, 0.9f, 0.9f); // Winter
+    }
+
+    drawRect(-400, -300, 800, 150);
+
+    // Add some ground texture
+    if (!isSnowing) {
+        glColor3f(0.2f, 0.2f, 0.2f);
+        glBegin(GL_POINTS);
+        for (int i = 0; i < 200; i++) {
+            float x = rand() % 800 - 400;
+            float y = rand() % 150 - 300;
+            glVertex2f(x, y);
+        }
+        glEnd();
+    }
+}
+
+void drawSky() {
+    // Sky gradient based on time of day
+    if (timeOfDay < 0.25f) {
+        // Dawn to morning
+        float t = timeOfDay * 4.0f;
+        glColor3f(0.3f + t * 0.4f, 0.3f + t * 0.4f, 0.5f + t * 0.5f);
+    } else if (timeOfDay < 0.5f) {
+        // Morning to afternoon
+        float t = (timeOfDay - 0.25f) * 4.0f;
+        glColor3f(0.7f, 0.7f + t * 0.1f, 1.0f);
+    } else if (timeOfDay < 0.75f) {
+        // Afternoon to dusk
+        float t = (timeOfDay - 0.5f) * 4.0f;
+        glColor3f(0.7f - t * 0.3f, 0.8f - t * 0.4f, 1.0f - t * 0.4f);
+    } else {
+        // Dusk to night
+        float t = (timeOfDay - 0.75f) * 4.0f;
+        glColor3f(0.4f - t * 0.3f, 0.4f - t * 0.3f, 0.6f - t * 0.4f);
+    }
+
+    drawRect(-400, -150, 800, 450);
+}
+
+void drawLabels() {
+    if (!showLabels) return;
+
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glRasterPos2f(-390, 280);
+
+    string label = "Time: ";
+    if (timeOfDay < 0.25f) label += "Dawn";
+    else if (timeOfDay < 0.5f) label += "Day";
+    else if (timeOfDay < 0.75f) label += "Evening";
+    else label += "Night";
+
+    if (isRaining) label += " | Rain";
+    if (isSnowing) label += " | Snow";
+
+    for (size_t i = 0; i < label.size(); ++i) {
+        glutBitmapCharacter(GLUT_BITMAP_9_BY_15, label[i]);
+    }
+}
+
+void updateParticles() {
+    // Update raindrops
+    if (isRaining) {
+        for (size_t i = 0; i < raindrops.size(); ++i) {
+            raindrops[i].y -= raindrops[i].speed;
+            if (raindrops[i].y < -300) {
+                raindrops[i].y = 300;
+                raindrops[i].x = rand() % 800 - 400;
+            }
+        }
+    }
+
+    // Update snowflakes
+    if (isSnowing) {
+        for (size_t i = 0; i < snowflakes.size(); ++i) {
+            snowflakes[i].y -= snowflakes[i].speed;
+            snowflakes[i].x += sinf(glutGet(GLUT_ELAPSED_TIME) * 0.001f + i) * 0.5f;
+            if (snowflakes[i].y < -300) {
+                snowflakes[i].y = 300;
+                snowflakes[i].x = rand() % 800 - 400;
+            }
+        }
+    }
+}
+
+void updateClouds() {
+    for (size_t i = 0; i < clouds.size(); ++i) {
+        clouds[i].x += clouds[i].speed;
+        if (clouds[i].x > 450) {
+            clouds[i].x = -450;
+            clouds[i].y = rand() % 100 + 150;
+        }
+    }
+}
+
+void updateHumans() {
+    // Move humans back and forth
+    human1X += humanDirection1 * 0.5f;
+    human2X += humanDirection2 * 0.5f;
+
+    // Reverse direction at boundaries
+    if (human1X > 350 || human1X < -350) humanDirection1 *= -1;
+    if (human2X > 350 || human2X < -350) humanDirection2 *= -1;
+}
+
+void display() {
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    drawSky();
+    drawStars();
+    drawSun();
+    drawMoon();
+    drawGround();
+    drawPond();
+
+    // Draw clouds
+    for (size_t i = 0; i < clouds.size(); ++i) {
+        drawCloud(clouds[i], isRaining);
+    }
+
+    drawTree(-300, -150);
+    drawTree(-200, -150);
+    drawTree(250, -150);
+    drawTree(300, -150);
+    drawTree(-350, -150);
+
+    drawBench(-40, -150);
+    drawBench(200, -150);
+    drawBench(-280, -150);
+
+    drawLamppost(-150, -150);
+    drawLamppost(150, -150);
+    drawLamppost(0, -150);
+
+    // Draw humans
+    drawHuman(human1X, humanY, humanDirection1);
+    drawHuman(human2X, humanY, humanDirection2);
+
+    if (isRaining) drawRain();
+    if (isSnowing) drawSnow();
+
+    drawLabels();
+
+    glutSwapBuffers();
+}
+
+void reshape(int w, int h) {
+    if (h == 0) h = 1;
+    glViewport(0, 0, w, h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluOrtho2D(-400, 400, -300, 300);
+    glMatrixMode(GL_MODELVIEW);
+}
+
+void initGL() {
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    srand(time(NULL));
+    initClouds();
+    initParticles();
+}
+
+void mouse(int button, int state, int x, int y) {
+    if (button == GLUT_RIGHT_BUTTON && state == GLUT_DOWN) {
+        currentSeason = (currentSeason + 1) % 4;
+        glutPostRedisplay();
+    }
+}
+
+void keyboard(unsigned char key, int x, int y) {
+    switch (key) {
+        case 'r': case 'R':
+            isRaining = !isRaining;
+            isSnowing = false;
+            break;
+        case 's': case 'S':
+            isSnowing = !isSnowing;
+            isRaining = false;
+            break;
+        case '+':
+            timeSpeed *= 1.5f;
+            break;
+        case '-':
+            timeSpeed /= 1.5f;
+            break;
+        case '0':
+            timeOfDay = 0.0f;
+            timeSpeed = 0.001f;
+            isRaining = false;
+            isSnowing = false;
+            break;
+        case 'l': case 'L':
+            showLabels = !showLabels;
+            break;
+    }
+    glutPostRedisplay();
+}
+
+void update(int value) {
+    timeOfDay += timeSpeed;
+    if (timeOfDay > 1.0f) timeOfDay -= 1.0f;
+
+    updateParticles();
+    updateClouds();
+    updateHumans();
+
+    glutPostRedisplay();
+    glutTimerFunc(16, update, 0); // ~60 FPS
+}
+
+int main(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA);
+    glutInitWindowSize(winW, winH);
+    glutCreateWindow("Enhanced 2D Park with Day/Night Cycle and Weather");
+    initGL();
+    glutDisplayFunc(display);
+    glutReshapeFunc(reshape);
+    glutMouseFunc(mouse);
+    glutKeyboardFunc(keyboard);
+    glutTimerFunc(0, update, 0);
+    glutMainLoop();
+    return 0;
+}
